@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "777698004835",
+    "project_id": "ppk-praktikum-128",
+    "storage_bucket": "ppk-praktikum-128.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:777698004835:android:129955ecd687db07a9cd56",
+        "android_client_info": {
+          "package_name": "com.yudistt.AppIndividu"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "777698004835-e641gu2mf0mukot0b67fqp5b28oecsoh.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.yudistt.AppIndividu",
+            "certificate_hash": "cc530fbeb0252d4556f3b7cf19644937ed20de85"
+          }
+        },
+        {
+          "client_id": "777698004835-hh7fot5knfofff44r2tkfrl5nt4k9gaq.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDfQ_aQl-Gulr-JyV-UHdJTnJLHM0sVapo"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "777698004835-hh7fot5knfofff44r2tkfrl5nt4k9gaq.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

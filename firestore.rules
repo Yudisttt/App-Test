@@ -1,0 +1,26 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isSuperAdmin() {
+      return signedIn()
+        && get(/databases/$(database)/documents/UserRoles/$(request.auth.uid)).data.role == 'superAdmin';
+    }
+
+    match /Mahasiswa/{studentId} {
+      allow read: if signedIn();
+      allow create, delete: if isSuperAdmin();
+      allow update: if false;
+    }
+
+    match /UserRoles/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      // Role hanya diubah melalui Firebase Console atau Admin SDK tepercaya.
+      allow write: if false;
+    }
+  }
+}
