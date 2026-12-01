@@ -5,8 +5,6 @@ import { AuthContext, RoleContext } from '../_layout';
 import { EmailAuthProvider, getAuth, linkWithCredential, signOut } from '@react-native-firebase/auth';
 import { addDoc, collection, deleteDoc, doc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, serverTimestamp } from '@react-native-firebase/firestore';
 import { colors, styles } from '../../theme';
-import { File, Paths } from 'expo-file-system';
-import * as Sharing from 'expo-sharing';
 
 const PAGE_SIZE = 3;
 const TAB_BAR_BASE_STYLE = { backgroundColor: colors.background, borderTopColor: colors.peach };
@@ -186,14 +184,23 @@ export default function HomeScreen() {
         link.click();
         URL.revokeObjectURL(url);
       } else {
+        // Load native modules only when export is requested. Older development builds
+        // may not include them, but should still be able to open the directory screen.
+        const [{ File, Paths }, Sharing] = await Promise.all([
+          import('expo-file-system'),
+          import('expo-sharing'),
+        ]);
         const file = new File(Paths.cache, filename);
         await file.write(csv);
         if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing unavailable');
         await Sharing.shareAsync(file.uri, { mimeType: 'text/csv', dialogTitle: 'Ekspor direktori mahasiswa' });
       }
       setDirectoryMessage(`${snapshot.size} data berhasil disiapkan sebagai CSV.`);
-    } catch {
-      setDirectoryMessage('Ekspor gagal. Periksa koneksi lalu coba lagi.');
+    } catch (error) {
+      const missingNativeModule = error instanceof Error && /native module|ExpoSharing/i.test(error.message);
+      setDirectoryMessage(missingNativeModule
+        ? 'Ekspor di aplikasi ini memerlukan development build terbaru. Buat build ulang, lalu coba lagi.'
+        : 'Ekspor gagal. Periksa koneksi dan ketersediaan fitur berbagi, lalu coba lagi.');
     } finally {
       setExportBusy(false);
     }
