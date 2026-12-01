@@ -77,6 +77,7 @@ export default function RootLayout() {
           {/* Form tambah mahasiswa hanya tersedia untuk Super Admin. */}
           <Stack.Protected guard={!!user && roleValue.role === 'superAdmin'}>
             <Stack.Screen name="input-mahasiswa" options={{ title: 'Tambah Mahasiswa' }} />
+            <Stack.Screen name="edit-mahasiswa" options={{ title: 'Edit Mahasiswa' }} />
           </Stack.Protected>
           <Stack.Screen name="+not-found" options={{ title: 'Halaman tidak ditemukan' }} />
         </Stack>

@@ -1,10 +1,12 @@
-import { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
-import { router, useFocusEffect, useNavigation } from 'expo-router';
+import { useContext, useEffect, useRef, useState } from 'react';
+import { Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from 'react-native';
+import { router, useNavigation } from 'expo-router';
 import { AuthContext, RoleContext } from '../_layout';
 import { EmailAuthProvider, getAuth, linkWithCredential, signOut } from '@react-native-firebase/auth';
-import { collection, deleteDoc, doc, getCountFromServer, getFirestore, limit, onSnapshot, orderBy, query, startAfter, type QueryConstraint, type QueryDocumentSnapshot } from '@react-native-firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDocs, getFirestore, limit, onSnapshot, orderBy, query, serverTimestamp } from '@react-native-firebase/firestore';
 import { colors, styles } from '../../theme';
+import { File, Paths } from 'expo-file-system';
+import * as Sharing from 'expo-sharing';
 
 const PAGE_SIZE = 3;
 const TAB_BAR_BASE_STYLE = { backgroundColor: colors.background, borderTopColor: colors.peach };
@@ -15,6 +17,7 @@ type Mahasiswa = {
   prodi?: string;
   angkatan?: string | number;
 };
+type Aktivitas = { id: string; tipe?: string; nama?: string; actor?: string; createdAt?: { toDate?: () => Date } };
 
 export default function HomeScreen() {
   // Gunakan sesi milik layout utama agar data akun dan proteksi rute tetap selaras.
@@ -34,27 +37,18 @@ export default function HomeScreen() {
   const [mahasiswa, setMahasiswa] = useState<(Mahasiswa & { id: string })[]>([]);
   const [studentsLoading, setStudentsLoading] = useState(true);
   const [studentsError, setStudentsError] = useState('');
+  const [searchText, setSearchText] = useState('');
+  const [selectedProdi, setSelectedProdi] = useState('');
+  const [selectedAngkatan, setSelectedAngkatan] = useState('');
+  const [activitiesOpen, setActivitiesOpen] = useState(false);
+  const [activities, setActivities] = useState<Aktivitas[]>([]);
+  const [exportBusy, setExportBusy] = useState(false);
+  const [directoryMessage, setDirectoryMessage] = useState('');
   const [page, setPage] = useState(0);
-  const [hasNextPage, setHasNextPage] = useState(false);
   const [totalStudents, setTotalStudents] = useState(0);
   const navigation = useNavigation();
   const lastScrollY = useRef(0);
   const tabBarVisible = useRef(true);
-  // Store the last visible document for each next page so Firestore can resume with a cursor.
-  const pageCursors = useRef<(QueryDocumentSnapshot | null)[]>([]);
-
-  // Refresh the total whenever Home is focused, including after returning from the input form.
-  useFocusEffect(useCallback(() => {
-    let active = true;
-    getCountFromServer(collection(getFirestore(), 'Mahasiswa'))
-      .then((snapshot) => {
-        if (active) setTotalStudents(snapshot.data().count);
-      })
-      .catch(() => {
-        if (active) setTotalStudents(0);
-      });
-    return () => { active = false; };
-  }, []));
 
   useEffect(() => {
     navigation.setOptions({ tabBarStyle: TAB_BAR_BASE_STYLE });
@@ -80,23 +74,15 @@ export default function HomeScreen() {
   }
 
   useEffect(() => {
-    const constraints: QueryConstraint[] = [orderBy('nama', 'asc')];
-    const cursor = pageCursors.current[page];
-    if (cursor) constraints.push(startAfter(cursor));
-    // Fetch one extra document to know whether the Berikutnya button should be enabled.
-    constraints.push(limit(PAGE_SIZE + 1));
-
     return onSnapshot(
-      query(collection(getFirestore(), 'Mahasiswa'), ...constraints),
+      query(collection(getFirestore(), 'Mahasiswa'), orderBy('nama', 'asc')),
       (snapshot) => {
-        const visibleDocs = snapshot.docs.slice(0, PAGE_SIZE);
-        const hasMore = snapshot.docs.length > PAGE_SIZE;
-        pageCursors.current[page + 1] = hasMore ? visibleDocs[visibleDocs.length - 1] ?? null : null;
-        setMahasiswa(visibleDocs.map((studentDoc) => ({
+        const allDocs = snapshot.docs;
+        setMahasiswa(allDocs.map((studentDoc) => ({
           id: studentDoc.id,
           ...(studentDoc.data() as Mahasiswa),
         })));
-        setHasNextPage(hasMore);
+        setTotalStudents(allDocs.length);
         setStudentsLoading(false);
         setStudentsError('');
       },
@@ -105,7 +91,16 @@ export default function HomeScreen() {
         setStudentsLoading(false);
       },
     );
-  }, [page]);
+  }, []);
+
+  useEffect(() => {
+    if (!activitiesOpen) return;
+    return onSnapshot(
+      query(collection(getFirestore(), 'AktivitasMahasiswa'), orderBy('createdAt', 'desc'), limit(20)),
+      (snapshot) => setActivities(snapshot.docs.map((entry) => ({ id: entry.id, ...(entry.data() as Omit<Aktivitas, 'id'>) }))),
+      () => setDirectoryMessage('Riwayat aktivitas tidak dapat dimuat.'),
+    );
+  }, [activitiesOpen]);
 
   async function logout() {
     if (!user) return;
@@ -154,10 +149,54 @@ export default function HomeScreen() {
     }
   }
 
-  function changePage(nextPage: number) {
-    setStudentsLoading(true);
-    setStudentsError('');
-    setPage(nextPage);
+  const prodiOptions = [...new Set(mahasiswa.map((student) => student.prodi?.trim()).filter((value): value is string => !!value))].sort();
+  const angkatanOptions = [...new Set(mahasiswa.map((student) => String(student.angkatan ?? '')).filter(Boolean))].sort((a, b) => Number(b) - Number(a));
+  const normalizedSearch = searchText.trim().toLocaleLowerCase('id');
+  const filteredStudents = mahasiswa.filter((student) => {
+    const matchesSearch = !normalizedSearch || [student.nama, student.nim, student.prodi]
+      .some((value) => value?.toLocaleLowerCase('id').includes(normalizedSearch));
+    return matchesSearch
+      && (!selectedProdi || student.prodi?.trim() === selectedProdi)
+      && (!selectedAngkatan || String(student.angkatan ?? '') === selectedAngkatan);
+  });
+  const totalPages = Math.max(1, Math.ceil(filteredStudents.length / PAGE_SIZE));
+  const currentPage = Math.min(page, totalPages - 1);
+  const pageStudents = filteredStudents.slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE);
+
+  async function exportStudents() {
+    setExportBusy(true);
+    setDirectoryMessage('');
+    try {
+      const snapshot = await getDocs(query(collection(getFirestore(), 'Mahasiswa'), orderBy('nama', 'asc')));
+      const escapeCsv = (value: unknown) => `"${String(value ?? '').replace(/"/g, '""')}"`;
+      const csv = '\uFEFF' + [
+        ['Nama', 'NIM', 'Program Studi', 'Angkatan'].map(escapeCsv).join(','),
+        ...snapshot.docs.map((entry) => {
+          const student = entry.data() as Mahasiswa;
+          return [student.nama, student.nim, student.prodi, student.angkatan].map(escapeCsv).join(',');
+        }),
+      ].join('\r\n');
+      const filename = `direktori-mahasiswa-${new Date().toISOString().slice(0, 10)}.csv`;
+      if (Platform.OS === 'web') {
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = filename;
+        link.click();
+        URL.revokeObjectURL(url);
+      } else {
+        const file = new File(Paths.cache, filename);
+        await file.write(csv);
+        if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing unavailable');
+        await Sharing.shareAsync(file.uri, { mimeType: 'text/csv', dialogTitle: 'Ekspor direktori mahasiswa' });
+      }
+      setDirectoryMessage(`${snapshot.size} data berhasil disiapkan sebagai CSV.`);
+    } catch {
+      setDirectoryMessage('Ekspor gagal. Periksa koneksi lalu coba lagi.');
+    } finally {
+      setExportBusy(false);
+    }
   }
 
   async function deleteStudent() {
@@ -167,6 +206,18 @@ export default function HomeScreen() {
     setDeleteError('');
     try {
       await deleteDoc(doc(getFirestore(), 'Mahasiswa', studentToDelete.id));
+      try {
+        await addDoc(collection(getFirestore(), 'AktivitasMahasiswa'), {
+          tipe: 'hapus',
+          studentId: studentToDelete.id,
+          nama: studentToDelete.nama ?? '',
+          actor: user?.email ?? user?.uid ?? 'Admin',
+          sebelum: { nama: studentToDelete.nama ?? '', nim: studentToDelete.nim ?? '', prodi: studentToDelete.prodi ?? '', angkatan: studentToDelete.angkatan ?? '' },
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        setDirectoryMessage('Data terhapus, tetapi aktivitasnya belum masuk ke riwayat.');
+      }
       setTotalStudents((currentTotal) => Math.max(0, currentTotal - 1));
       setStudentToDelete(null);
     } catch {
@@ -223,18 +274,62 @@ export default function HomeScreen() {
               <Text style={styles.eyebrow}>DIREKTORI</Text>
               <Text style={styles.subtitle}>Mahasiswa</Text>
             </View>
-            <Text style={localStyles.pageIndex}>{String(page + 1).padStart(2, '0')} / {String(Math.max(1, Math.ceil(totalStudents / PAGE_SIZE))).padStart(2, '0')}</Text>
+            <Text style={localStyles.pageIndex}>{filteredStudents.length} hasil</Text>
           </View>
+          <View style={localStyles.searchBox}>
+            <Text style={localStyles.searchIcon}>⌕</Text>
+            <TextInput
+              accessibilityLabel="Cari nama, NIM, atau program studi"
+              placeholder="Cari nama, NIM, atau prodi"
+              placeholderTextColor={colors.muted}
+              value={searchText}
+              onChangeText={(value) => { setSearchText(value); setPage(0); }}
+              style={localStyles.searchInput}
+              returnKeyType="search"
+              autoCapitalize="none"
+            />
+            {!!searchText && <Pressable accessibilityRole="button" accessibilityLabel="Hapus pencarian" onPress={() => setSearchText('')}><Text style={localStyles.clearSearch}>×</Text></Pressable>}
+          </View>
+          {prodiOptions.length > 0 && (
+            <View style={localStyles.filterGroup}>
+              <Text style={localStyles.filterLabel}>PROGRAM STUDI</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={localStyles.filterRow}>
+                <Pressable accessibilityRole="button" accessibilityState={{ selected: !selectedProdi }} onPress={() => { setSelectedProdi(''); setPage(0); }} style={[localStyles.filterChip, !selectedProdi && localStyles.filterChipActive]}><Text style={[localStyles.filterChipText, !selectedProdi && localStyles.filterChipTextActive]}>Semua</Text></Pressable>
+                {prodiOptions.map((option) => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: selectedProdi === option }} onPress={() => { setSelectedProdi(selectedProdi === option ? '' : option); setPage(0); }} style={[localStyles.filterChip, selectedProdi === option && localStyles.filterChipActive]}><Text style={[localStyles.filterChipText, selectedProdi === option && localStyles.filterChipTextActive]}>{option}</Text></Pressable>)}
+              </ScrollView>
+            </View>
+          )}
+          {angkatanOptions.length > 0 && (
+            <View style={localStyles.filterGroup}>
+              <Text style={localStyles.filterLabel}>ANGKATAN</Text>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={localStyles.filterRow}>
+                <Pressable accessibilityRole="button" accessibilityState={{ selected: !selectedAngkatan }} onPress={() => { setSelectedAngkatan(''); setPage(0); }} style={[localStyles.filterChip, !selectedAngkatan && localStyles.filterChipActive]}><Text style={[localStyles.filterChipText, !selectedAngkatan && localStyles.filterChipTextActive]}>Semua</Text></Pressable>
+                {angkatanOptions.map((option) => <Pressable key={option} accessibilityRole="button" accessibilityState={{ selected: selectedAngkatan === option }} onPress={() => { setSelectedAngkatan(selectedAngkatan === option ? '' : option); setPage(0); }} style={[localStyles.filterChip, selectedAngkatan === option && localStyles.filterChipActive]}><Text style={[localStyles.filterChipText, selectedAngkatan === option && localStyles.filterChipTextActive]}>{option}</Text></Pressable>)}
+              </ScrollView>
+            </View>
+          )}
+          {roleState.role === 'superAdmin' && (
+            <View style={localStyles.utilityRow}>
+              <Pressable accessibilityRole="button" onPress={() => setActivitiesOpen(true)} style={({ pressed }) => [localStyles.utilityButton, { opacity: pressed ? 0.7 : 1 }]}><Text style={localStyles.utilityLabel}>◷  Riwayat</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityState={{ disabled: exportBusy }} disabled={exportBusy} onPress={exportStudents} style={({ pressed }) => [localStyles.utilityButton, { opacity: exportBusy ? 0.5 : pressed ? 0.7 : 1 }]}><Text style={localStyles.utilityLabel}>{exportBusy ? 'Menyiapkan…' : '↓  Ekspor CSV'}</Text></Pressable>
+            </View>
+          )}
+          {!!directoryMessage && <Text style={localStyles.statusNote} accessibilityRole="alert">{directoryMessage}</Text>}
+          {(selectedProdi || selectedAngkatan) && (
+            <Pressable accessibilityRole="button" onPress={() => { setSelectedProdi(''); setSelectedAngkatan(''); setPage(0); }} style={localStyles.resetFilters}>
+              <Text style={localStyles.resetFiltersText}>Hapus filter aktif ×</Text>
+            </Pressable>
+          )}
             {studentsLoading && <Text style={styles.muted}>Memuat data mahasiswa...</Text>}
             {!!studentsError && <Text style={styles.error} accessibilityRole="alert">{studentsError}</Text>}
-            {!studentsLoading && !studentsError && mahasiswa.length === 0 && (
+            {!studentsLoading && !studentsError && filteredStudents.length === 0 && (
               <View style={localStyles.emptyState}>
                 <Text style={localStyles.emptyMark}>∅</Text>
-                <Text style={localStyles.emptyTitle}>Belum ada catatan</Text>
-                <Text style={styles.muted}>Direktori masih kosong. Data baru akan muncul di sini.</Text>
+                <Text style={localStyles.emptyTitle}>{mahasiswa.length === 0 ? 'Belum ada catatan' : 'Tidak ada hasil yang cocok'}</Text>
+                <Text style={styles.muted}>{mahasiswa.length === 0 ? 'Direktori masih kosong. Data baru akan muncul di sini.' : 'Coba kata kunci atau filter yang berbeda.'}</Text>
               </View>
             )}
-            {mahasiswa.map((student) => (
+            {pageStudents.map((student) => (
               <View key={student.id} style={localStyles.studentCard}>
                 <View style={localStyles.studentTopline}>
                   <Text style={localStyles.studentInitial}>{(student.nama || '?').trim().charAt(0).toUpperCase()}</Text>
@@ -246,8 +341,17 @@ export default function HomeScreen() {
                 </View>
                 <View style={localStyles.studentFooter}>
                   <Text style={localStyles.studentProgram}>{student.prodi || 'Program studi belum diisi'}</Text>
-                {roleState.role === 'superAdmin' && (
-                  <Pressable
+                 {roleState.role === 'superAdmin' && (
+                   <View style={localStyles.cardActions}>
+                   <Pressable
+                     accessibilityRole="button"
+                     accessibilityLabel={`Edit data ${student.nama || 'mahasiswa'}`}
+                     onPress={() => router.push({ pathname: '/edit-mahasiswa', params: { id: student.id, nama: student.nama ?? '', nim: student.nim ?? '', prodi: student.prodi ?? '', angkatan: String(student.angkatan ?? '') } } as never)}
+                     style={({ pressed }) => [localStyles.editButton, { opacity: pressed ? 0.65 : 1 }]}
+                   >
+                     <Text style={localStyles.editButtonLabel}>Edit</Text>
+                   </Pressable>
+                   <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={`Hapus data ${student.nama || 'mahasiswa'}`}
                     onPress={() => {
@@ -258,28 +362,30 @@ export default function HomeScreen() {
                   >
                     <Text style={localStyles.deleteButtonLabel}>Hapus ↗</Text>
                   </Pressable>
+                   </View>
                 )}
                 </View>
               </View>
             ))}
-            {!studentsLoading && !studentsError && mahasiswa.length > 0 && (
+            {!studentsLoading && !studentsError && filteredStudents.length > PAGE_SIZE && (
               <View style={localStyles.pagination}>
                 <View style={localStyles.paginationButtons}>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: page === 0 }}
-                    disabled={page === 0}
-                    onPress={() => changePage(Math.max(0, page - 1))}
-                    style={({ pressed }) => [localStyles.pageButton, { opacity: page === 0 ? 0.45 : pressed ? 0.7 : 1 }]}
+                    accessibilityState={{ disabled: currentPage === 0 }}
+                    disabled={currentPage === 0}
+                    onPress={() => setPage(Math.max(0, currentPage - 1))}
+                    style={({ pressed }) => [localStyles.pageButton, { opacity: currentPage === 0 ? 0.45 : pressed ? 0.7 : 1 }]}
                   >
                     <Text style={localStyles.pageButtonLabel}>← Sebelumnya</Text>
                   </Pressable>
+                  <Text style={localStyles.pageIndex}>{currentPage + 1} / {totalPages}</Text>
                   <Pressable
                     accessibilityRole="button"
-                    accessibilityState={{ disabled: !hasNextPage }}
-                    disabled={!hasNextPage}
-                    onPress={() => changePage(page + 1)}
-                    style={({ pressed }) => [localStyles.pageButton, { opacity: !hasNextPage ? 0.45 : pressed ? 0.7 : 1 }]}
+                    accessibilityState={{ disabled: currentPage + 1 >= totalPages }}
+                    disabled={currentPage + 1 >= totalPages}
+                    onPress={() => setPage(Math.min(totalPages - 1, currentPage + 1))}
+                    style={({ pressed }) => [localStyles.pageButton, { opacity: currentPage + 1 >= totalPages ? 0.45 : pressed ? 0.7 : 1 }]}
                   >
                     <Text style={localStyles.pageButtonLabel}>Berikutnya →</Text>
                   </Pressable>
@@ -387,6 +493,39 @@ export default function HomeScreen() {
       </Modal>
       <Modal
         transparent
+        animationType="slide"
+        visible={activitiesOpen}
+        onRequestClose={() => setActivitiesOpen(false)}
+      >
+        <View style={localStyles.modalBackdrop}>
+          <View style={localStyles.historyCard}>
+            <View style={localStyles.historyHeading}>
+              <View>
+                <Text style={styles.eyebrow}>AKTIVITAS ADMIN</Text>
+                <Text style={styles.subtitle}>Riwayat terbaru</Text>
+              </View>
+              <Pressable accessibilityRole="button" accessibilityLabel="Tutup riwayat" onPress={() => setActivitiesOpen(false)} style={localStyles.closeHistory}><Text style={localStyles.closeHistoryLabel}>×</Text></Pressable>
+            </View>
+            <Text style={styles.muted}>20 perubahan terakhir pada direktori.</Text>
+            <ScrollView style={localStyles.historyList}>
+              {activities.length === 0 ? (
+                <Text style={styles.muted}>Belum ada aktivitas tercatat.</Text>
+              ) : activities.map((activity) => (
+                <View key={activity.id} style={localStyles.activityRow}>
+                  <View style={localStyles.activityDot} />
+                  <View style={localStyles.activityCopy}>
+                    <Text style={localStyles.activityTitle}>{activity.tipe === 'hapus' ? 'Data dihapus' : activity.tipe === 'edit' ? 'Data diperbarui' : 'Mahasiswa ditambahkan'}</Text>
+                    <Text style={styles.muted}>{activity.nama || 'Mahasiswa'}{activity.actor ? ` · ${activity.actor}` : ''}{activity.createdAt?.toDate ? ` · ${activity.createdAt.toDate().toLocaleString('id-ID', { dateStyle: 'medium', timeStyle: 'short' })}` : ''}</Text>
+                  </View>
+                </View>
+              ))}
+            </ScrollView>
+            <Pressable accessibilityRole="button" onPress={() => setActivitiesOpen(false)} style={localStyles.historyDone}><Text style={localStyles.historyDoneLabel}>Selesai</Text></Pressable>
+          </View>
+        </View>
+      </Modal>
+      <Modal
+        transparent
         animationType="fade"
         visible={!!studentToDelete}
         onRequestClose={() => {
@@ -456,6 +595,37 @@ const localStyles = StyleSheet.create({
   studentYear: { backgroundColor: colors.softTeal, color: colors.navy, fontSize: 11, fontWeight: '800', paddingHorizontal: 9, paddingVertical: 6, borderRadius: 8, overflow: 'hidden' },
   studentFooter: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8, borderTopWidth: 1, borderTopColor: colors.line, paddingTop: 10 },
   studentProgram: { color: colors.muted, fontSize: 12, flex: 1 },
+  searchBox: { minHeight: 50, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, backgroundColor: colors.paper, borderWidth: 1, borderColor: colors.line, borderRadius: 14 },
+  searchIcon: { color: colors.teal, fontSize: 24, lineHeight: 28 },
+  searchInput: { flex: 1, minHeight: 48, color: colors.navy, fontSize: 14 },
+  clearSearch: { color: colors.muted, fontSize: 25, paddingHorizontal: 4 },
+  filterGroup: { gap: 8 },
+  filterLabel: { color: colors.muted, fontSize: 10, fontWeight: '800', letterSpacing: 1.1 },
+  filterRow: { flexDirection: 'row', gap: 8, paddingRight: 4 },
+  filterChip: { minHeight: 34, paddingHorizontal: 13, borderRadius: 18, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
+  filterChipActive: { backgroundColor: colors.navy, borderColor: colors.navy },
+  filterChipText: { color: colors.muted, fontSize: 12, fontWeight: '600' },
+  filterChipTextActive: { color: colors.paper },
+  utilityRow: { flexDirection: 'row', gap: 9 },
+  utilityButton: { minHeight: 40, paddingHorizontal: 13, borderRadius: 11, borderWidth: 1, borderColor: colors.line, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
+  utilityLabel: { color: colors.navy, fontSize: 12, fontWeight: '700' },
+  statusNote: { color: colors.teal, fontSize: 12, lineHeight: 18 },
+  resetFilters: { alignSelf: 'flex-start', paddingVertical: 4 },
+  resetFiltersText: { color: colors.teal, fontSize: 12, fontWeight: '700' },
+  cardActions: { flexDirection: 'row', alignItems: 'center', gap: 7 },
+  editButton: { minHeight: 32, paddingHorizontal: 11, borderRadius: 9, backgroundColor: colors.softTeal, alignItems: 'center', justifyContent: 'center' },
+  editButtonLabel: { color: colors.teal, fontSize: 12, fontWeight: '700' },
+  historyCard: { maxHeight: '82%', gap: 14, padding: 22, borderRadius: 18, backgroundColor: colors.white },
+  historyHeading: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  closeHistory: { width: 38, height: 38, borderRadius: 12, backgroundColor: colors.paper, alignItems: 'center', justifyContent: 'center' },
+  closeHistoryLabel: { color: colors.navy, fontSize: 25 },
+  historyList: { minHeight: 80 },
+  activityRow: { flexDirection: 'row', gap: 12, paddingVertical: 13, borderBottomWidth: 1, borderBottomColor: colors.line },
+  activityDot: { width: 9, height: 9, marginTop: 5, borderRadius: 5, backgroundColor: colors.teal },
+  activityCopy: { flex: 1, gap: 4 },
+  activityTitle: { color: colors.navy, fontSize: 14, fontWeight: '700' },
+  historyDone: { minHeight: 46, borderRadius: 12, backgroundColor: colors.navy, alignItems: 'center', justifyContent: 'center' },
+  historyDoneLabel: { color: colors.paper, fontSize: 14, fontWeight: '700' },
   pagination: { gap: 10, marginTop: 4 },
   pageLabel: { textAlign: 'center' },
   paginationButtons: { flexDirection: 'row', gap: 10 },

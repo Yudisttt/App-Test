@@ -13,8 +13,13 @@ service cloud.firestore {
 
     match /Mahasiswa/{studentId} {
       allow read: if signedIn();
-      allow create, delete: if isSuperAdmin();
-      allow update: if false;
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /AktivitasMahasiswa/{activityId} {
+      allow read: if isSuperAdmin();
+      allow create: if isSuperAdmin();
+      allow update, delete: if false;
     }
 
     match /UserRoles/{uid} {

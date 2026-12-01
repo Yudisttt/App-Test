@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { router } from 'expo-router';
-import { addDoc, collection, getFirestore } from '@react-native-firebase/firestore';
+import { addDoc, collection, getDocs, getFirestore, limit, query, serverTimestamp, where } from '@react-native-firebase/firestore';
+import { getAuth } from '@react-native-firebase/auth';
 import { colors, styles } from '../theme';
 
 export default function InputMahasiswaScreen() {
@@ -11,6 +12,7 @@ export default function InputMahasiswaScreen() {
   const [angkatan, setAngkatan] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [activityWarning, setActivityWarning] = useState('');
   const [saved, setSaved] = useState(false);
 
   async function saveStudent() {
@@ -31,12 +33,30 @@ export default function InputMahasiswaScreen() {
     setBusy(true);
     setError('');
     try {
-      await addDoc(collection(getFirestore(), 'Mahasiswa'), {
+      const duplicates = await getDocs(query(collection(getFirestore(), 'Mahasiswa'), where('nim', '==', cleanNim), limit(1)));
+      if (!duplicates.empty) {
+        setError('NIM ini sudah terdaftar. Periksa kembali nomor induk mahasiswa.');
+        return;
+      }
+      const newStudent = {
         nama: cleanNama,
         nim: cleanNim,
         prodi: cleanProdi,
         angkatan: cleanAngkatan,
-      });
+      };
+      const created = await addDoc(collection(getFirestore(), 'Mahasiswa'), newStudent);
+      try {
+        await addDoc(collection(getFirestore(), 'AktivitasMahasiswa'), {
+          tipe: 'tambah',
+          studentId: created.id,
+          nama: cleanNama,
+          actor: getAuth().currentUser?.email ?? getAuth().currentUser?.uid ?? 'Admin',
+          sesudah: newStudent,
+          createdAt: serverTimestamp(),
+        });
+      } catch {
+        setActivityWarning('Data tersimpan, tetapi aktivitasnya belum masuk ke riwayat.');
+      }
       setSaved(true);
     } catch {
       setError('Data belum tersimpan. Pastikan sudah login dan Firestore Rules mengizinkan penambahan data.');
@@ -113,6 +133,7 @@ export default function InputMahasiswaScreen() {
             {saved ? (
               <>
                 <Text style={localStyles.success} accessibilityRole="alert">Data mahasiswa berhasil disimpan.</Text>
+                {!!activityWarning && <Text style={styles.error} accessibilityRole="alert">{activityWarning}</Text>}
                 <Pressable accessibilityRole="button" onPress={() => router.back()} style={({ pressed }) => [styles.button, { opacity: pressed ? 0.8 : 1 }]}>
                   <Text style={styles.buttonLabel}>Kembali ke daftar</Text>
                 </Pressable>
