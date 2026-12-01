@@ -218,7 +218,6 @@ export default function HomeScreen() {
       } catch {
         setDirectoryMessage('Data terhapus, tetapi aktivitasnya belum masuk ke riwayat.');
       }
-      setTotalStudents((currentTotal) => Math.max(0, currentTotal - 1));
       setStudentToDelete(null);
     } catch {
       setDeleteError('Data mahasiswa belum dapat dihapus. Periksa koneksi dan Firestore Rules.');
@@ -267,7 +266,7 @@ export default function HomeScreen() {
             <Text style={localStyles.overviewNote}>Direktori akademik · diperbarui langsung</Text>
           </View>
 
-          {roleState.error && <Text style={styles.error} accessibilityRole="alert">Role belum dapat dimuat. Akses tambah dan hapus dinonaktifkan.</Text>}
+          {roleState.error && <Text style={styles.error} accessibilityRole="alert">Role belum dapat dimuat. Akses pengelolaan data dinonaktifkan.</Text>}
 
           <View style={localStyles.sectionHeading}>
             <View>
@@ -311,7 +310,7 @@ export default function HomeScreen() {
           {roleState.role === 'superAdmin' && (
             <View style={localStyles.utilityRow}>
               <Pressable accessibilityRole="button" onPress={() => setActivitiesOpen(true)} style={({ pressed }) => [localStyles.utilityButton, { opacity: pressed ? 0.7 : 1 }]}><Text style={localStyles.utilityLabel}>◷  Riwayat</Text></Pressable>
-              <Pressable accessibilityRole="button" accessibilityState={{ disabled: exportBusy }} disabled={exportBusy} onPress={exportStudents} style={({ pressed }) => [localStyles.utilityButton, { opacity: exportBusy ? 0.5 : pressed ? 0.7 : 1 }]}><Text style={localStyles.utilityLabel}>{exportBusy ? 'Menyiapkan…' : '↓  Ekspor CSV'}</Text></Pressable>
+              <Pressable accessibilityRole="button" accessibilityState={{ disabled: exportBusy }} disabled={exportBusy} onPress={exportStudents} style={({ pressed }) => [localStyles.utilityButton, { opacity: exportBusy ? 0.5 : pressed ? 0.7 : 1 }]}><Text style={localStyles.utilityLabel}>{exportBusy ? 'Menyiapkan…' : '↓  Ekspor semua CSV'}</Text></Pressable>
             </View>
           )}
           {!!directoryMessage && <Text style={localStyles.statusNote} accessibilityRole="alert">{directoryMessage}</Text>}
